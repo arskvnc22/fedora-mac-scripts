@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SMC="/sys/devices/platform/applesmc.768"
+
+manual_file="$SMC/fan1_manual"
+output_file="$SMC/fan1_output"
+input_file="$SMC/fan1_input"
+min_file="$SMC/fan1_min"
+max_file="$SMC/fan1_max"
+label_file="$SMC/fan1_label"
+
+usage() {
+  echo "Usage:"
+  echo "  fanctl status"
+  echo "  fanctl auto"
+  echo "  fanctl manual RPM"
+  echo "  fanctl max"
+  echo "  fanctl watch"
+}
+
+require_smc() {
+  if [[ ! -d "$SMC" ]]; then
+    echo "Apple SMC path not found: $SMC" >&2
+    exit 1
+  fi
+}
+
+read_value() {
+  local file="$1"
+  cat "$file"
+}
+
+write_value() {
+  local value="$1"
+  local file="$2"
+  echo "$value" | sudo tee "$file" > /dev/null
+}
+
+is_integer() {
+  local value="$1"
+  [[ "$value" =~ ^[0-9]+$ ]]
+}
+
+status() {
+  local label rpm min max manual output
+
+  label="$(read_value "$label_file")"
+  rpm="$(read_value "$input_file")"
+  min="$(read_value "$min_file")"
+  max="$(read_value "$max_file")"
+  manual="$(read_value "$manual_file")"
+  output="$(read_value "$output_file")"
+
+  echo "fan:    $label"
+  echo "rpm:    $rpm"
+  echo "min:    $min"
+  echo "max:    $max"
+  echo "mode:   $([[ "$manual" == "1" ]] && echo manual || echo auto)"
+  echo "output: $output"
+}
+
+set_manual() {
+  local rpm="$1"
+  local min max
+
+  if ! is_integer "$rpm"; then
+    echo "RPM must be a whole number, got: $rpm" >&2
+    exit 1
+  fi
+
+  min="$(read_value "$min_file")"
+  max="$(read_value "$max_file")"
+
+  if (( rpm < min || rpm > max )); then
+    echo "RPM must be between $min and $max" >&2
+    exit 1
+  fi
+
+  write_value 1 "$manual_file"
+  write_value "$rpm" "$output_file"
+  echo "manual mode set to $rpm RPM"
+}
+
+set_auto() {
+  write_value 0 "$manual_file"
+  echo "automatic mode enabled"
+}
+
+set_max() {
+  local max
+  max="$(read_value "$max_file")"
+  set_manual "$max"
+}
+
+watch_status() {
+  watch -n 1 "cat '$input_file'; sensors | grep -E 'Package|Core|Exhaust'"
+}
+
+main() {
+  require_smc
+
+  case "${1:-}" in
+    status)
+      status
+      ;;
+    auto)
+      set_auto
+      ;;
+    manual)
+      if [[ $# -ne 2 ]]; then
+        usage >&2
+        exit 1
+      fi
+      set_manual "$2"
+      ;;
+    max)
+      set_max
+      ;;
+    watch)
+      watch_status
+      ;;
+    -h|--help|help|"")
+      usage
+      ;;
+    *)
+      echo "Unknown command: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
